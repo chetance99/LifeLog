@@ -259,6 +259,21 @@ Everything prefixed with `VITE_` is compiled into the public bundle, so **never*
 
 GitHub Pages project sites live at `https://<user>.github.io/<repo>/`. Setting `VITE_BASE_PATH=/<repo>/` at build time (default `/`) drives Vite's asset URLs, the PWA manifest `scope` / `start_url` / icons / shortcuts, React Router's `basename` and the Supabase auth redirect URLs. For local development, previews and root/custom-domain hosting, leave it unset.
 
+### Android app (PWABuilder Trusted Web Activity)
+
+The Android APK built from this PWA with [PWABuilder](https://www.pwabuilder.com/) is a Trusted Web Activity. To open full-screen (without the browser address bar at the top) Android verifies the app against a Digital Asset Links file served from the **origin root**, not from `/LifeLog/`:
+
+- `https://chetance99.github.io/.well-known/assetlinks.json`
+- Maintained in the separate root site repository [`chetance99/chetance99.github.io`](https://github.com/chetance99/chetance99.github.io) (`site/.well-known/assetlinks.json`), because GitHub only serves root-origin files from the `<user>.github.io` repository.
+- Package name: `io.github.chetance99.twa`
+- Signing certificate SHA-256: `32:C0:F7:22:5E:A0:0A:DB:42:92:71:E0:85:57:76:1E:0F:06:B9:F4:6B:52:B3:33:80:D8:6E:F2:9C:25:40:10` (the `signing.keystore` PWABuilder generated for this package; keep it safe).
+
+If the app is re-signed with a different key, replace the fingerprint in that root repository's `assetlinks.json` with the new SHA-256 fingerprint from PWABuilder, then reinstall the APK on the phone. Verify the association at any time with Google's Digital Asset Links API:
+
+```text
+https://digitalassetlinks.googleapis.com/v1/statements:list?source.web.site=https%3A%2F%2Fchetance99.github.io&relation=delegate_permission%2Fcommon.handle_all_urls
+```
+
 ### Supabase Auth settings for production
 
 After the first deploy, configure the following in the Supabase Dashboard.
