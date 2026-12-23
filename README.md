@@ -161,6 +161,12 @@ Badge definitions carry a `metric_key` and `threshold`; category metrics and ach
 - The service worker precaches the app shell (HTML, JS, CSS, fonts, icons) so navigation and the UI keep working offline. **No Supabase API responses, signed media URLs or private files are ever cached** — while offline you can keep writing drafts, but saving to your journal requires a connection. The UI shows an offline notice and disables save actions.
 - The PWA uses `registerType: 'prompt'`: when a new version is available, a toast lets you reload to update.
 
+### Installing the app
+
+- The login and sign-up screens show a **Download the LifeLog app** link for first-time visitors (hidden once installed, or after the visitor dismisses it — remembered in `localStorage`).
+- On Android Chrome / Edge / Samsung Internet the link triggers the browser's native install prompt via the captured `beforeinstallprompt` event. On browsers without that event (iOS Safari, Firefox and most desktops) it opens short, platform-specific instructions (Share → Add to Home Screen on iPhone; browser menu → Install app / Add to Home screen elsewhere).
+- Installed launches (`display-mode: standalone`, iOS `navigator.standalone`) and the `appinstalled` event hide the link automatically. The `beforeinstallprompt` listener is registered in `main.tsx` before React renders so the event is never missed.
+
 ### Export
 
 **Profile → Data → Export** builds an archive in the browser: a JSON file containing every table you own plus (optionally) your Vault files and avatar, zipped with `client-zip`. Media is fetched directly from private Storage using your session.
@@ -218,7 +224,7 @@ Domain objects in TypeScript are camelCase; database rows are snake_case and map
 npm test
 ```
 
-Unit tests cover date/text helpers, media validation rules, the IndexedDB draft store, the draft autosave hook and the Insights calculations.
+Unit tests cover date/text helpers, media validation rules, the IndexedDB draft store, the draft autosave hook, the Insights calculations, email-link verification and the app-download prompt.
 
 The following flows require a live Supabase project and are worth checking after applying the migrations:
 

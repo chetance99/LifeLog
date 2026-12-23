@@ -136,6 +136,7 @@ export function SignInPage() {
     <AuthLayout
       title="Welcome back"
       subtitle="Sign in to continue your record of achievements, memories and plans."
+      showInstallPrompt
       footer={
         <Text>
           New to LifeLog?{' '}
@@ -319,6 +320,7 @@ export function SignUpPage() {
     <AuthLayout
       title="Begin your LifeLog"
       subtitle="A private place to record what you’ve done and where you’re headed."
+      showInstallPrompt
       footer={
         <Text>
           Already have an account?{' '}

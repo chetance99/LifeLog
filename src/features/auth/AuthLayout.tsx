@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Box, Flex, HStack, Heading, Text, VStack } from '@chakra-ui/react'
 import { Link as RouterLink } from 'react-router-dom'
 import { BookMarked, Feather, ShieldCheck, Trophy } from 'lucide-react'
+import { InstallAppPrompt } from './InstallAppPrompt'
 
 const highlights = [
   { icon: Trophy, title: 'Celebrate the wins', text: 'Record achievements big and small, with photos and the story behind them.' },
@@ -14,11 +15,14 @@ export function AuthLayout({
   subtitle,
   children,
   footer,
+  showInstallPrompt = false,
 }: {
   title: string
   subtitle?: string
   children: ReactNode
   footer?: ReactNode
+  /** Offer the "Download the LifeLog app" link (login / sign-up screens). */
+  showInstallPrompt?: boolean
 }) {
   return (
     <Flex minH="100dvh" bg="bg">
@@ -132,6 +136,8 @@ export function AuthLayout({
               </Text>
             ) : null}
           </VStack>
+
+          {showInstallPrompt ? <InstallAppPrompt /> : null}
 
           {children}
 
