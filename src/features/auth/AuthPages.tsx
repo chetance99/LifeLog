@@ -19,6 +19,7 @@ import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-d
 import { z } from 'zod'
 import { InlineError } from '@/components/ui/primitives'
 import { toast } from '@/components/ui/toaster'
+import type { EmailOtpType } from '@supabase/supabase-js'
 import { getErrorMessage } from '@/lib/supabase'
 import { safeNextPath } from '@/lib/utils'
 import {
@@ -27,6 +28,7 @@ import {
   signInWithEmail,
   signUpWithEmail,
   updatePassword,
+  verifyEmailOtp,
 } from '@/services/auth'
 import { AuthLayout } from './AuthLayout'
 import { useAuth } from './AuthProvider'
@@ -489,15 +491,33 @@ const resetSchema = z
 type ResetValues = z.infer<typeof resetSchema>
 
 export function ResetPasswordPage() {
-  const { status } = useAuth()
+  const { status, user } = useAuth()
   const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const otp = useEmailOtpLink()
   const [formError, setFormError] = useState<string | null>(null)
+  const [waited, setWaited] = useState(false)
+  const [legacyCodePending, setLegacyCodePending] = useState(() => params.has('code'))
+  const legacyCodeInUrl = params.has('code')
 
   const {
     register,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<ResetValues>({ resolver: zodResolver(resetSchema), defaultValues: { password: '', confirmPassword: '' } })
+
+  // Default-template links redirect with a PKCE `code` that stays in the URL
+  // when this browser cannot exchange it (for example a different device).
+  useEffect(() => {
+    if (!legacyCodeInUrl || otp.kind !== 'none' || status === 'loading') return
+    setLegacyCodePending(new URLSearchParams(window.location.search).has('code'))
+  }, [legacyCodeInUrl, otp.kind, status])
+
+  useEffect(() => {
+    if (status === 'loading' || otp.kind === 'verifying') return
+    const timer = window.setTimeout(() => setWaited(true), 400)
+    return () => window.clearTimeout(timer)
+  }, [status, otp.kind])
 
   const onSubmit = handleSubmit(async (values) => {
     setFormError(null)
@@ -510,7 +530,12 @@ export function ResetPasswordPage() {
     }
   })
 
-  if (status === 'loading') {
+  const sessionReady =
+    status === 'authenticated' &&
+    !legacyCodePending &&
+    (otp.kind !== 'verified' || user?.id === otp.userId)
+
+  if (status === 'loading' || otp.kind === 'verifying' || (otp.kind === 'verified' && !sessionReady && !waited)) {
     return (
       <AuthLayout title="Checking your reset link" subtitle="One moment while we verify the link.">
         <HStack justify="center" py="10">
@@ -520,7 +545,17 @@ export function ResetPasswordPage() {
     )
   }
 
-  if (status !== 'authenticated') {
+  if (otp.kind === 'failed' || !sessionReady) {
+    const hint =
+      otp.kind === 'failed'
+        ? null
+        : otp.kind === 'verified'
+          ? 'We verified your reset link but could not start a session on this device. Request a fresh link and try again.'
+          : legacyCodePending && status === 'authenticated'
+            ? `For security, a reset link can only finish in the browser that requested it. You are still signed in as ${
+                user?.email ?? 'your current account'
+              } — open the newest reset email in this browser, or request a new link below.`
+            : 'This password reset link is invalid or has expired. Request a fresh one and open the newest email you receive.'
     return (
       <AuthLayout
         title="This link needs renewing"
@@ -534,13 +569,18 @@ export function ResetPasswordPage() {
         }
       >
         <VStack align="stretch" gap="4">
-          <Circle size="14" bg="bg.warning" color="fg.warning" alignSelf="flex-start">
-            <ShieldAlert size={26} aria-hidden="true" />
-          </Circle>
-          <Text color="fg.muted" lineHeight="1.65">
-            This password reset link is invalid or has expired. Request a fresh one and open it in the same browser you
-            used to ask for it.
-          </Text>
+          {otp.kind === 'failed' ? (
+            <InlineError>{otp.message}</InlineError>
+          ) : (
+            <Circle size="14" bg="bg.warning" color="fg.warning" alignSelf="flex-start">
+              <ShieldAlert size={26} aria-hidden="true" />
+            </Circle>
+          )}
+          {hint ? (
+            <Text color="fg.muted" lineHeight="1.65">
+              {hint}
+            </Text>
+          ) : null}
           <Button asChild colorPalette="teal" size="lg">
             <RouterLink to="/auth/forgot-password">Request a new link</RouterLink>
           </Button>
@@ -586,20 +626,81 @@ export function ResetPasswordPage() {
 }
 
 // ---------------------------------------------------------------------------
+// Email link verification (`token_hash`) and auth callback landing
+// ---------------------------------------------------------------------------
+
+const EMAIL_OTP_TYPES = ['signup', 'invite', 'magiclink', 'recovery', 'email_change', 'email'] as const
+
+type EmailOtpState =
+  | { kind: 'none' }
+  | { kind: 'verifying'; tokenHash: string; type: EmailOtpType }
+  | { kind: 'verified'; userId: string }
+  | { kind: 'failed'; message: string }
+
+function parseEmailOtpType(value: string | null): EmailOtpType | null {
+  return value && (EMAIL_OTP_TYPES as readonly string[]).includes(value) ? (value as EmailOtpType) : null
+}
+
+/**
+ * Verifies email links that carry `token_hash` + `type` (see the Supabase email
+ * templates in the README). The default `{{ .ConfirmationURL }}` link redirects
+ * with a PKCE `code` that can only be exchanged by the browser that started
+ * the flow. Verifying the token hash directly works on any device and replaces
+ * whichever account was already signed in there.
+ */
+function useEmailOtpLink(): EmailOtpState {
+  const [params] = useSearchParams()
+  const [state, setState] = useState<EmailOtpState>(() => {
+    const tokenHash = params.get('token_hash')
+    if (!tokenHash) return { kind: 'none' }
+    const type = parseEmailOtpType(params.get('type'))
+    if (!type) {
+      return { kind: 'failed', message: 'This link is incomplete. Request a fresh email and try again.' }
+    }
+    return { kind: 'verifying', tokenHash, type }
+  })
+  const startedRef = useRef(false)
+
+  useEffect(() => {
+    if (state.kind !== 'verifying' || startedRef.current) return
+    startedRef.current = true
+    verifyEmailOtp(state.tokenHash, state.type)
+      .then((data) => {
+        const userId = data.user?.id ?? data.session?.user.id ?? null
+        if (!userId) {
+          setState({
+            kind: 'failed',
+            message: 'We could not sign you in from this link. Request a fresh email and try again.',
+          })
+          return
+        }
+        setState({ kind: 'verified', userId })
+      })
+      .catch((error: unknown) => {
+        setState({ kind: 'failed', message: getErrorMessage(error) })
+      })
+  }, [state])
+
+  return state
+}
+
+// ---------------------------------------------------------------------------
 // Auth callback (email confirmation / magic link landing)
 // ---------------------------------------------------------------------------
 
 export function AuthCallbackPage() {
-  const { status, user } = useAuth()
+  const { status, user, signOut } = useAuth()
   const navigate = useNavigate()
   const [params] = useSearchParams()
+  const otp = useEmailOtpLink()
   const [waited, setWaited] = useState(false)
-  const [resending, setResending] = useState(false)
-  const [resent, setResent] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
+  const [legacyCodePending, setLegacyCodePending] = useState(() => params.has('code'))
   const handledRef = useRef(false)
   const next = safeNextPath(params.get('next'))
   const errorDescription = params.get('error_description') ?? params.get('error')
   const email = user?.email ?? ''
+  const legacyCodeInUrl = params.has('code')
 
   useEffect(() => {
     if (status === 'loading') return
@@ -607,12 +708,38 @@ export function AuthCallbackPage() {
     return () => window.clearTimeout(timer)
   }, [status])
 
+  // A default-template link redirects with `?code=...`. The SDK exchanges that
+  // code only when this browser holds the matching PKCE verifier, and removes
+  // the param on success. If it is still there, the link was opened somewhere
+  // else — do not present whichever account is signed in here as the newly
+  // confirmed one.
   useEffect(() => {
-    if (status !== 'authenticated' || handledRef.current) return
+    if (!legacyCodeInUrl || otp.kind !== 'none' || status === 'loading') return
+    setLegacyCodePending(new URLSearchParams(window.location.search).has('code'))
+  }, [legacyCodeInUrl, otp.kind, status])
+
+  const identityMatches = otp.kind !== 'verified' || user?.id === otp.userId
+
+  useEffect(() => {
+    if (status !== 'authenticated' || !user) return
+    if (otp.kind === 'verifying' || otp.kind === 'failed') return
+    if (!identityMatches || legacyCodePending) return
+    if (handledRef.current) return
     handledRef.current = true
     const timer = window.setTimeout(() => navigate(next, { replace: true }), 500)
     return () => window.clearTimeout(timer)
-  }, [status, navigate, next])
+  }, [status, user, otp, identityMatches, legacyCodePending, navigate, next])
+
+  async function handleSignOut() {
+    setSigningOut(true)
+    try {
+      await signOut()
+      navigate('/auth/sign-in', { replace: true })
+    } catch (error) {
+      toast.error('Could not sign out', getErrorMessage(error))
+      setSigningOut(false)
+    }
+  }
 
   if (errorDescription) {
     return (
@@ -641,12 +768,105 @@ export function AuthCallbackPage() {
     )
   }
 
-  if (status === 'authenticated') {
+  if (otp.kind === 'verifying') {
+    return (
+      <AuthLayout title="Confirming your email" subtitle="One moment while we finish signing you in.">
+        <HStack justify="center" py="10">
+          <Spinner color="teal.500" />
+        </HStack>
+      </AuthLayout>
+    )
+  }
+
+  if (otp.kind === 'failed') {
+    return (
+      <AuthLayout
+        title="This link needs renewing"
+        subtitle="Confirmation links can only be used once, and they expire."
+        footer={
+          <Text>
+            <RouterLink to="/auth/sign-in" style={linkStyle}>
+              Back to sign in
+            </RouterLink>
+          </Text>
+        }
+      >
+        <VStack align="stretch" gap="4">
+          <InlineError>{otp.message}</InlineError>
+          <Text color="fg.muted" lineHeight="1.65">
+            Open the newest confirmation email on any device, or sign in if your address is already confirmed.
+          </Text>
+          <Button asChild colorPalette="teal" size="lg">
+            <RouterLink to="/auth/sign-in">Go to sign in</RouterLink>
+          </Button>
+        </VStack>
+      </AuthLayout>
+    )
+  }
+
+  // A default-template link opened in another browser: it can't switch this
+  // browser's session, so keep the current account and explain what to do.
+  if (otp.kind === 'none' && status === 'authenticated' && user && legacyCodePending) {
+    return (
+      <AuthLayout
+        title="Finish on the sign-in page"
+        subtitle="This link can’t switch accounts on this device."
+        footer={
+          <Text>
+            <RouterLink to="/auth/sign-in" style={linkStyle}>
+              Back to sign in
+            </RouterLink>
+          </Text>
+        }
+      >
+        <VStack align="stretch" gap="4">
+          <Text color="fg.muted" lineHeight="1.65">
+            You’re still signed in as{' '}
+            <Text as="span" fontWeight="600" color="fg">
+              {email}
+            </Text>
+            . This confirmation link was opened in a different browser or device from the one where the new account
+            was created, so it can’t finish signing in here.
+          </Text>
+          <Text color="fg.muted" fontSize="sm" lineHeight="1.65">
+            If the link was valid, the new address is already confirmed. Sign out, then sign in with the new
+            account’s email and password.
+          </Text>
+          <Button
+            colorPalette="teal"
+            size="lg"
+            loading={signingOut}
+            loadingText="Signing out…"
+            onClick={() => void handleSignOut()}
+          >
+            Sign out and continue
+          </Button>
+          <Button asChild variant="outline" size="lg">
+            <RouterLink to="/">Stay signed in as {email}</RouterLink>
+          </Button>
+        </VStack>
+      </AuthLayout>
+    )
+  }
+
+  if (status === 'authenticated' && user && identityMatches) {
     return (
       <AuthLayout title="You’re confirmed" subtitle="Opening your journal…">
         <HStack justify="center" py="10" gap="3" color="fg.muted">
           <Spinner color="teal.500" />
           <Text fontSize="sm">Taking you to your dashboard</Text>
+        </HStack>
+      </AuthLayout>
+    )
+  }
+
+  // Token verified; the auth provider is swapping the session to the verified
+  // account (or the previous account just signed out).
+  if (otp.kind === 'verified') {
+    return (
+      <AuthLayout title="Confirming your email" subtitle="One moment while we finish signing you in.">
+        <HStack justify="center" py="10">
+          <Spinner color="teal.500" />
         </HStack>
       </AuthLayout>
     )
@@ -660,19 +880,6 @@ export function AuthCallbackPage() {
         </HStack>
       </AuthLayout>
     )
-  }
-
-  async function handleResend() {
-    if (!email) return
-    setResending(true)
-    try {
-      await resendConfirmation(email)
-      setResent(true)
-    } catch (error) {
-      toast.error('Could not resend the email', getErrorMessage(error))
-    } finally {
-      setResending(false)
-    }
   }
 
   return (
@@ -689,20 +896,10 @@ export function AuthCallbackPage() {
     >
       <VStack align="stretch" gap="4">
         <Text color="fg.muted" lineHeight="1.65">
-          We couldn’t confirm your email from this link. Try signing in — if your email is already confirmed, you’ll go
-          straight in. Otherwise, request a fresh confirmation email below.
+          We couldn’t confirm your email from this link. If you opened the link on a different device than the one you
+          signed up on, the address may already be confirmed — simply sign in with your email and password.
+          Otherwise, request a fresh confirmation email from the sign-in page.
         </Text>
-        {email ? (
-          resent ? (
-            <Text fontSize="sm" color="fg.success" fontWeight="500">
-              A fresh confirmation email is on its way to {email}.
-            </Text>
-          ) : (
-            <Button variant="outline" onClick={() => void handleResend()} loading={resending}>
-              Resend confirmation email
-            </Button>
-          )
-        ) : null}
         <Button asChild colorPalette="teal" size="lg">
           <RouterLink to="/auth/sign-in">Go to sign in</RouterLink>
         </Button>

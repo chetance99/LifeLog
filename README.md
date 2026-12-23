@@ -78,12 +78,19 @@ Pick whichever method you prefer:
 In the Supabase dashboard under **Authentication**:
 
 - **Providers → Email:** keep Email enabled and turn on **Confirm email** so new accounts verify their address before signing in.
+- **SMTP Settings:** configure your own SMTP provider (for example Brevo, Resend, SendGrid or Mailgun). Supabase's built-in sender is for testing only — it is rate-limited and not meant for arbitrary recipients. Without custom SMTP, confirmation and reset emails usually never arrive.
 - **URL Configuration:**
   - Site URL: `http://localhost:5173` for local development (your production URL when deployed)
   - Redirect URLs — add each of these for every origin you use (localhost and production):
     - `https://your-app.example/auth/callback` (email confirmation)
     - `https://your-app.example/auth/reset-password` (password reset)
-- Email delivery uses Supabase's built-in SMTP. You can customise the confirmation and reset templates under **Authentication → Emails**; the app links to `/auth/callback` for confirmation and `/auth/reset-password` for recovery.
+- **Emails → Confirm signup / Reset password:** replace the `{{ .ConfirmationURL }}` link with a token-hash link:
+  - Confirm signup: `https://your-app.example/auth/callback?token_hash={{ .TokenHash }}&type=signup`
+  - Reset password: `https://your-app.example/auth/reset-password?token_hash={{ .TokenHash }}&type=recovery`
+
+  This matters when the email is opened on a different device (or while another account is signed in there). The default link redirects with a PKCE `code` that can only be exchanged by the browser that requested the email, so on any other device the app would keep showing whichever account was already signed in. The app instead verifies `token_hash` links directly with `verifyOtp`, works on any device, and switches that device to the newly confirmed/reset account (clearing the previous account's cached data and local drafts). Old-style `code` links still work in the browser that requested them; if opened elsewhere while another account is signed in, the app explains the situation instead of showing the wrong account.
+
+Use your production app URL in the email templates; the app handles base paths (for example `https://chetance99.github.io/LifeLog/auth/callback`) automatically.
 
 No database trigger for users needs to be created manually — `on_auth_user_created` inserts a `profiles` row with sensible defaults.
 
@@ -248,7 +255,9 @@ GitHub Pages project sites live at `https://<user>.github.io/<repo>/`. Setting `
 
 ### Supabase Auth settings for production
 
-After the first deploy, add these in Supabase **Authentication → URL Configuration** (needed for confirmation and password-reset email links; password sign-in works either way):
+After the first deploy, configure the following in the Supabase Dashboard.
+
+**Authentication → URL Configuration**
 
 - **Site URL:** `https://chetance99.github.io/LifeLog/`
 - **Redirect URLs:**
@@ -256,6 +265,19 @@ After the first deploy, add these in Supabase **Authentication → URL Configura
   - `https://chetance99.github.io/LifeLog/auth/reset-password`
 
 Keep the localhost entries for local development. When previewing a Pages-style build locally (`npm run build && npm run preview` with `VITE_BASE_PATH=/LifeLog/`), the app is served at `http://localhost:4173/LifeLog/`.
+
+**Project Settings → Authentication → SMTP Settings**
+
+- Enable **Custom SMTP** with your provider's host, port, username, password (SMTP key/API key, not your account password) and a verified sender address. Supabase's built-in SMTP is testing-only: it is heavily rate-limited and does not reliably deliver to arbitrary recipients.
+
+**Authentication → Emails**
+
+Replace the default `{{ .ConfirmationURL }}` link in both templates with a token-hash link so emails work on any device, even if another account is already signed in there:
+
+- **Confirm signup:** `https://chetance99.github.io/LifeLog/auth/callback?token_hash={{ .TokenHash }}&type=signup`
+- **Reset password:** `https://chetance99.github.io/LifeLog/auth/reset-password?token_hash={{ .TokenHash }}&type=recovery`
+
+Example: change `<a href="{{ .ConfirmationURL }}">Confirm your mail</a>` so the `href` uses the URL above. Password sign-in works without these changes, but confirmation and reset links will not work reliably across devices until the templates use `token_hash`. After updating the template, request a fresh email — links already sent keep their old format.
 
 ### Other static hosts
 

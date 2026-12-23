@@ -1,3 +1,4 @@
+import type { EmailOtpType } from '@supabase/supabase-js'
 import { getSupabase } from '@/lib/supabase'
 
 /** Absolute in-app URL that respects the deployment base path (e.g. /LifeLog/). */
@@ -44,6 +45,18 @@ export async function sendPasswordReset(email: string) {
 export async function updatePassword(password: string) {
   const { error } = await getSupabase().auth.updateUser({ password })
   if (error) throw error
+}
+
+/**
+ * Completes an email link that carries a `token_hash` (confirmation, recovery,
+ * etc.). Unlike the PKCE `code` exchange, this does not depend on state stored
+ * in the browser that requested the email, so it works on any device and
+ * replaces whichever account was previously signed in on this one.
+ */
+export async function verifyEmailOtp(tokenHash: string, type: EmailOtpType) {
+  const { data, error } = await getSupabase().auth.verifyOtp({ token_hash: tokenHash, type })
+  if (error) throw error
+  return data
 }
 
 /**
