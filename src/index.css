@@ -1,0 +1,30 @@
+@import './styles/app.css';
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  background-color: #f7f5f0;
+}
+html.dark {
+  background-color: #101311;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Keep the boot splash calm while fonts and JS load. */
+#root:empty::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle at 50% 40%, rgba(31, 61, 53, 0.06), transparent 60%);
+}
